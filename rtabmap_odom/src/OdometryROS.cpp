@@ -670,7 +670,7 @@ void OdometryROS::flushImuPending()
 		imus_.insert(std::make_pair(stamp, imu));
 		if(imus_.size() > 1000)
 		{
-			RCLCPP_WARN(this->get_logger(), "Dropping imu data!");
+			RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 10000, "Dropping imu data!");
 			imus_.erase(imus_.begin());
 		}
 
