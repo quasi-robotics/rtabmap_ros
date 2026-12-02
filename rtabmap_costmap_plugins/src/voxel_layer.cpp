@@ -473,7 +473,7 @@ void VoxelLayer::updateOrigin(double new_origin_x, double new_origin_y)
   {
       geometry_msgs::msg::TransformStamped transformStamped;
 
-      transformStamped = tf_->lookupTransform(global_frame_, robot_base_frame_, rclcpp::Time(0));
+      transformStamped = tf_manager_->getRawBuffer()->lookupTransform(global_frame_, robot_base_frame_, rclcpp::Time(0));
 
       const double robot_z = transformStamped.transform.translation.z;
       const double z_grid_height = z_resolution_ * size_z_;
