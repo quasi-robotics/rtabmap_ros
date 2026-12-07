@@ -21,6 +21,7 @@ All rights reserved. (BSD-3-Clause, see the repository root.)
 #include <rtabmap_msgs/srv/set_label.hpp>
 
 #include <rtabmap/core/Compression.h>
+#include <rtabmap/core/DBDriver.h>
 #include <rtabmap/core/GlobalDescriptor.h>
 #include <rtabmap/core/SensorData.h>
 #include <rtabmap/core/Link.h>
@@ -812,6 +813,81 @@ TEST_F(CoreWrapperServicesTest, load_database_refuses_a_missing_directory)
 	ASSERT_TRUE(call<rtabmap_msgs::srv::LoadDatabase>("load_database", req).get() != nullptr);
 
 	EXPECT_EQ(2u, getGraph().graph.poses_id.size());
+}
+
+/// The RTAB-Map parameters a database was last saved with.
+rtabmap::ParametersMap databaseParameters(const std::string & path)
+{
+	rtabmap::ParametersMap parameters;
+	rtabmap::DBDriver * driver = rtabmap::DBDriver::create();
+	if(driver->openConnection(path))
+	{
+		parameters = driver->getLastParameters();
+	}
+	delete driver;
+	return parameters;
+}
+
+/// "2" (ORB): never the compiled default, which is 6 (GFTT/BRIEF) or 8 (GFTT/ORB).
+const char * const kMapFeatureType = "2";
+
+/**
+ * load_database switches to a database with the parameters it was created with, as a
+ * node restarted on it would: a map made with another feature type is matched with that
+ * feature type, not the previous map's.
+ */
+TEST_F(CoreWrapperServicesTest, load_database_uses_the_parameters_of_the_database)
+{
+	const std::string otherDb = dir() + "/other.db";
+	makeMap(2, {rclcpp::Parameter("database_path", otherDb),
+			rclcpp::Parameter(Parameters::kKpDetectorStrategy(), kMapFeatureType)});
+	destroyNode();
+	ASSERT_EQ(kMapFeatureType, databaseParameters(otherDb).at(Parameters::kKpDetectorStrategy()));
+
+	makeMap(1);
+	rtabmap_msgs::srv::LoadDatabase::Request::SharedPtr req =
+			std::make_shared<rtabmap_msgs::srv::LoadDatabase::Request>();
+	req->database_path = otherDb;
+	ASSERT_TRUE(call<rtabmap_msgs::srv::LoadDatabase>("load_database", req).get() != nullptr);
+	ASSERT_TRUE(updateAt(10.0, 2.0));   // changes the map, so closing it saves the parameters
+	destroyNode();
+
+	EXPECT_EQ(kMapFeatureType, databaseParameters(otherDb).at(Parameters::kKpDetectorStrategy()));
+}
+
+/// A parameter taken from the previous database goes back to its default on load_database.
+TEST_F(CoreWrapperServicesTest, load_database_drops_the_parameters_of_the_previous_database)
+{
+	const std::string defaultFeatureType = Parameters::defaultKpDetectorStrategy() == 6 ? "6" : "8";
+	makeMap(2, {rclcpp::Parameter(Parameters::kKpDetectorStrategy(), kMapFeatureType)});
+	destroyNode();
+
+	makeNode();   // takes the feature type from its database
+	rtabmap_msgs::srv::LoadDatabase::Request::SharedPtr req =
+			std::make_shared<rtabmap_msgs::srv::LoadDatabase::Request>();
+	req->database_path = dir() + "/new.db";   // a new map saves its parameters right away
+	ASSERT_TRUE(call<rtabmap_msgs::srv::LoadDatabase>("load_database", req).get() != nullptr);
+
+	EXPECT_EQ(defaultFeatureType, databaseParameters(dir() + "/new.db").at(Parameters::kKpDetectorStrategy()));
+}
+
+/// A parameter set by the user wins over the database's, on load_database as on startup.
+TEST_F(CoreWrapperServicesTest, load_database_keeps_parameters_set_by_the_user)
+{
+	const std::string otherDb = dir() + "/other.db";
+	makeMap(2, {rclcpp::Parameter("database_path", otherDb),
+			rclcpp::Parameter(Parameters::kKpDetectorStrategy(), kMapFeatureType)});
+	destroyNode();
+
+	makeMap(1, {rclcpp::Parameter(Parameters::kKpDetectorStrategy(), "7")});   // BRISK
+	rtabmap_msgs::srv::LoadDatabase::Request::SharedPtr req =
+			std::make_shared<rtabmap_msgs::srv::LoadDatabase::Request>();
+	req->database_path = otherDb;
+	ASSERT_TRUE(call<rtabmap_msgs::srv::LoadDatabase>("load_database", req).get() != nullptr);
+	ASSERT_TRUE(updateAt(10.0, 2.0));
+	destroyNode();
+
+	EXPECT_EQ("7", databaseParameters(otherDb).at(Parameters::kKpDetectorStrategy()));
 }
 
 /**
