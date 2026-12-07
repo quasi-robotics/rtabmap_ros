@@ -545,6 +545,11 @@ CoreWrapper::CoreWrapper(const rclcpp::NodeOptions & options) :
 	int estimationType = Parameters::defaultVisEstimationType();
 	Parameters::parse(parameters_, Parameters::kVisEstimationType(), estimationType);
 
+	for(ParametersMap::iterator iter=parameters_.begin(); iter!=parameters_.end(); ++iter)
+	{
+		userParameterKeys_.insert(iter->first);
+	}
+
 	// modify default parameters with those in the database
 	if(!deleteDbOnStart)
 	{
@@ -568,6 +573,7 @@ CoreWrapper::CoreWrapper(const rclcpp::NodeOptions & options) :
 			{
 				RCLCPP_INFO(this->get_logger(), "Update RTAB-Map parameter \"%s\"=\"%s\" from database", iter->first.c_str(), iter->second.c_str());
 				parameters_.insert(*iter);
+				dbParameterKeys_.insert(iter->first);
 			}
 		}
 	}
@@ -999,6 +1005,7 @@ CoreWrapper::CoreWrapper(const rclcpp::NodeOptions & options) :
 							}
 							RCLCPP_INFO(this->get_logger(), "Setting RTAB-Map parameter \"%s\"=\"%s\"", key.c_str(), vStr.c_str());
 							parameters_.at(key) = vStr;
+							userParameterKeys_.insert(key);
 						}
 					}
 					applyParameters();
@@ -3328,6 +3335,7 @@ void CoreWrapper::updateRtabmapCallback(
 			{
 				RCLCPP_INFO(get_logger(), "Setting RTAB-Map parameter \"%s\"=\"%s\"", iter->first.c_str(), paramValue.c_str());
 				iter->second = paramValue;
+				userParameterKeys_.insert(iter->first);
 			}
 		}
 	}
@@ -3536,7 +3544,12 @@ void CoreWrapper::loadDatabaseCallback(
 	// Open new database
 	databasePath_ = newDatabasePath;
 
-	//Warn if database's parameters are different than the current ones we are using
+	// Use the new database's parameters like on node startup: parameters not set by
+	// the user (launch file or ROS parameters) take the database value, so the
+	// map is loaded with the configuration it was created with (e.g. its feature
+	// type). Parameters taken from the previous database go back to their default.
+	std::set<std::string> previousDbParameterKeys;
+	previousDbParameterKeys.swap(dbParameterKeys_);
 	if(!req->clear && UFile::exists(databasePath_))
 	{
 		ParametersMap dbParameters;
@@ -3560,7 +3573,8 @@ void CoreWrapper::loadDatabaseCallback(
 				// ignore odometry params
 				continue;
 			}
-			if(parameters_.find(iter->first) == parameters_.end())
+			ParametersMap::iterator current = parameters_.find(iter->first);
+			if(current == parameters_.end())
 			{
 				RCLCPP_WARN(get_logger(), "RTAB-Map parameter \"%s\" from database (%s, version \"%s\") doesn't exist "
 						"in current rtabmap version (\"%s\"). The parameter is ignored.",
@@ -3569,18 +3583,48 @@ void CoreWrapper::loadDatabaseCallback(
 						databaseVersion.c_str(),
 						RTABMAP_VERSION);
 			}
-			else if(parameters_.find(iter->first)->second.compare(iter->second) !=0)
+			else if(userParameterKeys_.find(iter->first) != userParameterKeys_.end())
 			{
-				RCLCPP_WARN(get_logger(), "RTAB-Map parameter \"%s\" from database (%s, version=\"%s\") is different "
-						"from the current used one (%s, version=\"%s\"). We still keep the "
-						"current parameter value (%s). If you want to switch between databases "
-						"with different configurations, restart rtabmap node instead of using this service.",
-						iter->first.c_str(),
-						iter->second.c_str(),
-						databaseVersion.c_str(),
-						parameters_.find(iter->first)->second.c_str(),
-						RTABMAP_VERSION,
-						parameters_.find(iter->first)->second.c_str());
+				if(current->second.compare(iter->second) != 0)
+				{
+					RCLCPP_WARN(get_logger(), "RTAB-Map parameter \"%s\" from database (%s, version=\"%s\") is different "
+							"from the one set by the user (%s, version=\"%s\"). We keep the user value.",
+							iter->first.c_str(),
+							iter->second.c_str(),
+							databaseVersion.c_str(),
+							current->second.c_str(),
+							RTABMAP_VERSION);
+				}
+			}
+			else
+			{
+				if(current->second.compare(iter->second) != 0)
+				{
+					RCLCPP_INFO(get_logger(), "LoadDatabase: Update RTAB-Map parameter \"%s\"=\"%s\" from database (was \"%s\")",
+							iter->first.c_str(), iter->second.c_str(), current->second.c_str());
+					current->second = iter->second;
+				}
+				dbParameterKeys_.insert(iter->first);
+				previousDbParameterKeys.erase(iter->first);
+			}
+		}
+	}
+	if(!previousDbParameterKeys.empty())
+	{
+		ParametersMap defaultParameters = Parameters::getDefaultParameters();
+		uInsert(defaultParameters, ParametersPair(Parameters::kRGBDCreateOccupancyGrid(), "true")); // default true in ROS
+		for(std::set<std::string>::iterator iter=previousDbParameterKeys.begin(); iter!=previousDbParameterKeys.end(); ++iter)
+		{
+			ParametersMap::iterator current = parameters_.find(*iter);
+			ParametersMap::iterator defaultValue = defaultParameters.find(*iter);
+			if(current != parameters_.end() &&
+				defaultValue != defaultParameters.end() &&
+				userParameterKeys_.find(*iter) == userParameterKeys_.end() &&
+				current->second.compare(defaultValue->second) != 0)
+			{
+				RCLCPP_INFO(get_logger(), "LoadDatabase: Reset RTAB-Map parameter \"%s\"=\"%s\" to default (was \"%s\" from previous database)",
+						iter->c_str(), defaultValue->second.c_str(), current->second.c_str());
+				current->second = defaultValue->second;
 			}
 		}
 	}

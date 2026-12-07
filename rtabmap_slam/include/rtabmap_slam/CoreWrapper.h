@@ -32,6 +32,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <rclcpp/rclcpp.hpp>
 
 #include <atomic>
+#include <set>
 
 #include <std_srvs/srv/empty.hpp>
 
@@ -371,6 +372,8 @@ private:
 	bool pubLocPoseOnlyWhenLocalizing_;
 	bool graphLatched_;
 	rtabmap::ParametersMap parameters_;
+	std::set<std::string> userParameterKeys_; // set by launch/ROS parameters, never overridden by a database
+	std::set<std::string> dbParameterKeys_;   // currently taken from the loaded database
 	std::map<std::string, float> rtabmapROSStats_;
 
 	std::string frameId_;
