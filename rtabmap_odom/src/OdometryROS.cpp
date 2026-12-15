@@ -130,6 +130,7 @@ OdometryROS::OdometryROS(const std::string & name, const rclcpp::NodeOptions & o
 	publishNullWhenLost_(true),
 	publishCompressedSensorData_(false),
 	qos_(RMW_QOS_POLICY_RELIABILITY_SYSTEM_DEFAULT),
+	hasDataToProcess_(false),
 	bufferedDataToProcess_(false),
 	imuUntilStampToProcess_(0.0),
 	hasPendingData_(false),
@@ -710,6 +711,7 @@ void OdometryROS::callbackIMU(const sensor_msgs::msg::Imu::SharedPtr msg)
 			if(bufferedDataToProcess_ && newestImuStamp > 0.0 && imuUntilStampToProcess_ <= newestImuStamp)
 			{
 				bufferedDataToProcess_ = false;
+				hasDataToProcess_ = true;
 				dataReady_.release();
 			}
 		}
@@ -734,8 +736,13 @@ void OdometryROS::processData(SensorData & data, const std_msgs::msg::Header & h
 						rtabmap_conversions::timestampFromROS(dataHeaderToProcess_.stamp), rtabmap_conversions::timestampFromROS(header.stamp));
 			++droppedMsgs_;
 		}
+		else if(hasDataToProcess_) {
+			// the previous frame is replaced before being taken by processData()
+			++droppedMsgs_;
+		}
 		dataToProcess_ = data;
 		dataHeaderToProcess_ = header;
+		hasDataToProcess_ = true;
 		bufferedDataToProcess_ = false;
 		if(framePolicy_ != 0) {
 			dataReady_.release();
@@ -802,7 +809,11 @@ void OdometryROS::mainLoop()
 void OdometryROS::processData()
 {
 	UScopeMutex lock(dataMutex_);
-	processDataLocked();
+	if(hasDataToProcess_)
+	{
+		hasDataToProcess_ = false;
+		processDataLocked();
+	}
 
 	// frame_policy 2: the newest frame that arrived while registering, next. Handed over
 	// before dataMutex_ is released, so that a newer frame cannot get it first, and
@@ -818,6 +829,7 @@ void OdometryROS::processData()
 		}
 		dataToProcess_ = pendingData_;
 		dataHeaderToProcess_ = pendingHeader_;
+		hasDataToProcess_ = true;
 		bufferedDataToProcess_ = false;
 		pendingData_ = SensorData();
 		hasPendingData_ = false;
@@ -930,6 +942,7 @@ void OdometryROS::processDataLocked()
 				// new frame is using new clock, process it now
 				dataToProcess_ = dataCpy;
 				dataHeaderToProcess_ = headerCpy;
+				hasDataToProcess_ = true;
 				dataReady_.release();
 				RCLCPP_WARN(this->get_logger(), "Odometry: Restarting with frame: %f (clock previous=%f, new=%f)",
 					rtabmap_conversions::timestampFromROS(headerCpy.stamp), previousCpy, clockNow);
@@ -1713,6 +1726,7 @@ void OdometryROS::reset(const Transform & pose)
 	imuProcessed_ = false;
 	dataToProcess_ = SensorData();
 	dataHeaderToProcess_ = std_msgs::msg::Header();
+	hasDataToProcess_ = false;
 	bufferedDataToProcess_ = false;
 	imuMutex_.lock();
 	imus_.clear();

@@ -341,6 +341,51 @@ TEST_F(OdometryRosTest, never_leaves_a_frame_pending_when_frames_arrive_concurre
 	EXPECT_FALSE(failed);
 }
 
+/// A frame arriving before the worker thread took the previous one replaces it, and must
+/// be registered once. The worker is signalled for both: taking each signal for a frame
+/// registered the newest one twice, the second time with a null dt ("Guess from motion is
+/// set but dt is invalid!") and published as a second pose with the same stamp, without
+/// velocity. The two frames are handed to the node back to back, without going through a
+/// topic, so that the second one gets there before the worker wakes up.
+TEST_F(OdometryRosTest, registers_once_a_frame_replacing_one_not_taken_yet)
+{
+	std::shared_ptr<Collector<nav_msgs::msg::Odometry>> odom =
+			collect<nav_msgs::msg::Odometry>("odom");
+	std::shared_ptr<rtabmap_odom::ICPOdometry> node = makeNode({rclcpp::Parameter("frame_policy", 2)});
+	ASSERT_TRUE(waitForPublisher(odom->subscription));
+
+	auto makeFrame = [](int frame, std_msgs::msg::Header & header) {
+		header.frame_id = "base_link";
+		header.stamp = stampOf(1.0 + 0.1*frame);
+		std::vector<cv::Point3f> points = corner3D(cv::Point3f(0.01f*frame, 0, 0));
+		rtabmap::LaserScan scan(
+				cv::Mat(1, int(points.size()), CV_32FC3, points.data()).clone(),
+				int(points.size()), 0.0f, rtabmap::LaserScan::kXYZ);
+		return rtabmap::SensorData(scan, cv::Mat(), cv::Mat(), rtabmap::CameraModel(), 0, 1.0 + 0.1*frame);
+	};
+
+	const int pairs = 20;
+	for(int i=0; i<pairs; ++i)
+	{
+		std_msgs::msg::Header headers[2];
+		rtabmap::SensorData frames[2] = {makeFrame(2*i, headers[0]), makeFrame(2*i+1, headers[1])};
+		node->processData(frames[0], headers[0]);
+		node->processData(frames[1], headers[1]);
+		ASSERT_TRUE(spinUntil([&]() {
+			return !odom->empty() && odom->back().header.stamp == headers[1].stamp; }))
+				<< "the last frame of pair " << i << " was not registered (" << odom->size() << " poses)";
+		// time for the same frame to come out again
+		spinFor(std::chrono::milliseconds(50));
+	}
+
+	int repeated = 0;
+	for(size_t i=1; i<odom->size(); ++i)
+	{
+		repeated += odom->messages[i]->header.stamp == odom->messages[i-1]->header.stamp ? 1 : 0;
+	}
+	EXPECT_EQ(0, repeated) << "frames registered twice, out of " << pairs << " pairs";
+}
+
 /// With policy 0, the same burst is registered whole, one pose per frame.
 TEST_F(OdometryRosTest, processes_every_frame_of_a_burst_when_the_policy_is_off)
 {

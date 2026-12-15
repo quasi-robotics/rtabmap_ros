@@ -289,6 +289,9 @@ private:
 	USemaphore dataReady_;
 	rtabmap::SensorData dataToProcess_;
 	std_msgs::msg::Header dataHeaderToProcess_;
+	// Set with dataToProcess_ each time dataReady_ is released, cleared when it is taken: a frame
+	// replacing one not taken yet leaves two signals for a single frame to process.
+	bool hasDataToProcess_;
 	bool bufferedDataToProcess_;
 	double imuUntilStampToProcess_; // IMU needed up to this stamp to process the buffered data
 	// frame_policy 2: the newest frame arrived while registering, next to process.
